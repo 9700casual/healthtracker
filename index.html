@@ -59,6 +59,7 @@
 
     <!-- Firebase SDK (Compat) -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
     <!-- Optional Local Firebase Configuration (Ignored by Git) -->
     <script src="firebase-config.js"></script>
@@ -74,11 +75,15 @@
         // Firebase instance variables (Config loaded from firebase-config.js or localStorage)
         window.DEFAULT_FIREBASE_CONFIG = window.DEFAULT_FIREBASE_CONFIG || null;
         window.firebaseApp = null;
+        window.firebaseAuth = null;
         window.firebaseDb = null;
         window.firebaseConnected = false;
+        window.currentUser = null;
+        window.authInitialized = false;
         window.unsubscribeHealth = null;
         window.unsubscribeStrength = null;
         window.unsubscribeSettings = null;
+        window.unsubscribeAuth = null;
 
         // Load local cache immediately for instant startup
         try {
@@ -132,6 +137,91 @@
             return null;
         };
 
+        // Active User-Scoped Firestore Root Reference Helper
+        window.getUserRootRef = function() {
+            if (!window.firebaseDb || !window.currentUser) return null;
+            return window.firebaseDb.collection('users').doc(window.currentUser.uid);
+        };
+
+        window.hasConfirmedUserAnchor = function(uid) {
+            try { return localStorage.getItem('fittrack_user_anchor_' + uid) === '1'; } catch (e) { return false; }
+        };
+
+        // Ensure User Root Document exists (no PII stored, just uid anchor)
+        window.ensureUserRootDoc = async function(user) {
+            if (!window.firebaseDb || !user || !user.uid) return false;
+            try {
+                await window.firebaseDb.collection('users').doc(user.uid).set({
+                    uid: user.uid,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+                try { localStorage.setItem('fittrack_user_anchor_' + user.uid, '1'); } catch (e) {}
+                return true;
+            } catch (err) {
+                console.warn("Kunne ikke oprette/opdatere brugerdokument:", err);
+                return false;
+            }
+        };
+
+        // Update Auth UI across Header, Banner and Settings Tab
+        window.updateAuthUI = function(user) {
+            const authBanner = document.getElementById('authLoginBanner');
+            const headerLoginBtn = document.getElementById('headerLoginBtn');
+            const headerUserBadge = document.getElementById('headerUserBadge');
+            const headerUserName = document.getElementById('headerUserName');
+            const headerUserAvatar = document.getElementById('headerUserAvatar');
+
+            const setupLoggedOutBox = document.getElementById('setupAuthLoggedOut');
+            const setupLoggedInBox = document.getElementById('setupAuthLoggedIn');
+            const setupUserName = document.getElementById('setupAuthUserName');
+            const setupUserEmail = document.getElementById('setupAuthUserEmail');
+            const setupUserAvatar = document.getElementById('setupAuthUserAvatar');
+
+            const hasDb = !!window.firebaseDb;
+
+            if (user) {
+                if (authBanner) authBanner.classList.add('hidden');
+                if (headerLoginBtn) headerLoginBtn.classList.add('hidden');
+                if (headerUserBadge) headerUserBadge.classList.remove('hidden');
+
+                const firstName = (user.displayName || user.email || 'Bruger').split(' ')[0];
+                if (headerUserName) headerUserName.textContent = firstName;
+                if (headerUserAvatar) {
+                    if (user.photoURL && /^https:\/\//i.test(user.photoURL)) {
+                        headerUserAvatar.src = user.photoURL;
+                        headerUserAvatar.classList.remove('hidden');
+                    } else {
+                        headerUserAvatar.classList.add('hidden');
+                    }
+                }
+
+                if (setupLoggedOutBox) setupLoggedOutBox.classList.add('hidden');
+                if (setupLoggedInBox) setupLoggedInBox.classList.remove('hidden');
+                if (setupUserName) setupUserName.textContent = user.displayName || 'Logget ind';
+                if (setupUserEmail) setupUserEmail.textContent = user.email || user.uid;
+                if (setupUserAvatar) {
+                    if (user.photoURL && /^https:\/\//i.test(user.photoURL)) {
+                        setupUserAvatar.src = user.photoURL;
+                        setupUserAvatar.classList.remove('hidden');
+                    } else {
+                        setupUserAvatar.classList.add('hidden');
+                    }
+                }
+            } else {
+                if (headerUserBadge) headerUserBadge.classList.add('hidden');
+                if (hasDb) {
+                    if (authBanner) authBanner.classList.remove('hidden');
+                    if (headerLoginBtn) headerLoginBtn.classList.remove('hidden');
+                } else {
+                    if (authBanner) authBanner.classList.add('hidden');
+                    if (headerLoginBtn) headerLoginBtn.classList.add('hidden');
+                }
+
+                if (setupLoggedOutBox) setupLoggedOutBox.classList.remove('hidden');
+                if (setupLoggedInBox) setupLoggedInBox.classList.add('hidden');
+            }
+        };
+
         // Firebase Status UI Helper
         window.updateFirebaseStatusUI = function(connected, message) {
             const badge = document.getElementById('firebaseConnectionBadge');
@@ -139,9 +229,12 @@
             const diagText = document.getElementById('firebaseDiagnosticText');
 
             if (badge) {
-                if (connected) {
+                if (connected && window.currentUser) {
                     badge.className = "flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
-                    badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>Forbundet til Firestore</span>';
+                    badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>Forbundet &amp; Sikret</span>';
+                } else if (connected) {
+                    badge.className = "flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-copper-500/15 text-copper-300 border border-copper-500/30";
+                    badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-copper-400 animate-pulse"></span><span>Afventer Google-login</span>';
                 } else {
                     badge.className = "flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700";
                     badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-slate-500"></span><span>Ikke forbundet (Lokal tilstand)</span>';
@@ -154,16 +247,265 @@
             }
         };
 
-        // Firebase Realtime Listener setup
-        window.setupFirebaseListeners = function() {
-            if (!window.firebaseDb) return;
+        // Sign In / Sign Out Handlers
+        window.signInWithGoogle = async function() {
+            if (window.location.protocol === 'file:') {
+                const msg = 'Google-login kræver http://localhost eller https:// (virker ikke direkte fra file://).';
+                if (typeof showToast === 'function') showToast(msg, true);
+                window.updateFirebaseStatusUI(false, msg);
+                return;
+            }
+
+            if (!window.firebaseAuth) {
+                if (typeof showToast === 'function') showToast('Tilslut venligst Firebase i fanen "Database & Sky" først.', true);
+                if (typeof switchTab === 'function') switchTab('setup');
+                return;
+            }
+
+            const provider = new firebase.auth.GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: 'select_account' });
+
+            try {
+                await window.firebaseAuth.signInWithPopup(provider);
+                if (typeof showToast === 'function') showToast('Logget ind med Google! Synkroniserer...');
+            } catch (err) {
+                console.warn('Google Auth popup fejl:', err.code, err.message);
+                if (err.code === 'auth/popup-blocked') {
+                    try {
+                        await window.firebaseAuth.signInWithRedirect(provider);
+                    } catch (redErr) {
+                        if (typeof showToast === 'function') showToast('Login fejl: ' + redErr.message, true);
+                    }
+                    return;
+                }
+                if (err.code === 'auth/unauthorized-domain') {
+                    const host = window.location.hostname || 'dette domæne';
+                    const msg = `Domænet "${host}" mangler under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+                    window.updateFirebaseStatusUI(true, msg);
+                    if (typeof showToast === 'function') showToast(msg, true);
+                    return;
+                }
+                if (err.code === 'auth/operation-not-allowed') {
+                    const msg = 'Google-login er endnu ikke aktiveret i Firebase Console (Authentication -> Sign-in method -> Google).';
+                    window.updateFirebaseStatusUI(true, msg);
+                    if (typeof showToast === 'function') showToast(msg, true);
+                    return;
+                }
+                if (err.code !== 'auth/popup-closed-by-user' && err.code !== 'auth/cancelled-popup-request') {
+                    if (typeof showToast === 'function') showToast('Login fejl: ' + err.message, true);
+                    window.updateFirebaseStatusUI(true, 'Login fejl: ' + err.message);
+                }
+            }
+        };
+
+        window.signOutUser = async function() {
+            if (!window.firebaseAuth) return;
+            try {
+                if (window.unsubscribeHealth) window.unsubscribeHealth();
+                if (window.unsubscribeStrength) window.unsubscribeStrength();
+                if (window.unsubscribeSettings) window.unsubscribeSettings();
+                await window.firebaseAuth.signOut();
+                window.cloudHealthEntries = [];
+                window.cloudStrengthEntries = [];
+                window.cloudDeletedExercises = [];
+                try {
+                    localStorage.removeItem('fittrack_local_health');
+                    localStorage.removeItem('fittrack_local_strength');
+                    localStorage.removeItem('fittrack_deleted_exercises');
+                } catch (e) {}
+                if (window.mergeAndRenderData) window.mergeAndRenderData();
+                if (typeof showToast === 'function') showToast('Du er nu logget ud');
+            } catch (err) {
+                console.error('Fejl ved log ud:', err);
+            }
+        };
+
+        // Helper: Build valid health payload matching Firestore security rules
+        window.buildSafeHealthDocPayload = function(dateStr, raw) {
+            if (!dateStr || !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(dateStr)) return null;
+            const doc = {
+                date: dateStr,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            };
+            let hasMetric = false;
+            const w = Number(raw.weight);
+            if (raw.weight !== undefined && raw.weight !== null && !isNaN(w) && w > 0 && w <= 500) {
+                doc.weight = w;
+                hasMetric = true;
+            }
+            const f = Number(raw.fat);
+            if (raw.fat !== undefined && raw.fat !== null && !isNaN(f) && f > 0 && f <= 100) {
+                doc.fat = f;
+                hasMetric = true;
+            }
+            const m = Number(raw.muscle);
+            if (raw.muscle !== undefined && raw.muscle !== null && !isNaN(m) && m > 0 && m <= 100) {
+                doc.muscle = m;
+                hasMetric = true;
+            }
+            const v = Number(raw.vo2);
+            if (raw.vo2 !== undefined && raw.vo2 !== null && !isNaN(v) && v > 0 && v <= 150) {
+                doc.vo2 = v;
+                hasMetric = true;
+            }
+            return hasMetric ? doc : null;
+        };
+
+        // Helper: Build valid strength payload matching Firestore security rules
+        window.buildSafeStrengthDocPayload = function(dateStr, exerciseName, rawWeight) {
+            if (!dateStr || !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(dateStr)) return null;
+            const cleanEx = String(exerciseName || '').trim().slice(0, 100);
+            const w = Number(rawWeight);
+            if (!cleanEx || isNaN(w) || w < 0 || w > 2000) return null;
+            const docId = `${dateStr}_${encodeURIComponent(cleanEx)}`.slice(0, 150);
+            return {
+                docId,
+                payload: {
+                    date: dateStr,
+                    exercise: cleanEx,
+                    weight: w,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }
+            };
+        };
+
+        // Automatic one-time migration from legacy root collections or local cache into /users/{uid}/...
+        window.migrateLegacyDataToUser = async function(user, forceManual = false) {
+            if (!window.firebaseDb || !user || !user.uid) return;
+            const userRef = window.firebaseDb.collection('users').doc(user.uid);
+            const migrationKey = `fittrack_migrated_v2_${user.uid}`;
+
+            try {
+                if (!forceManual && localStorage.getItem(migrationKey) === 'true') {
+                    return;
+                }
+            } catch (e) {}
+
+            try {
+                // Check if scoped collections already contain data
+                if (!forceManual) {
+                    const [newH, newS] = await Promise.all([
+                        userRef.collection('fittrack_health').limit(1).get(),
+                        userRef.collection('fittrack_strength').limit(1).get()
+                    ]);
+                    if (!newH.empty || !newS.empty) {
+                        try { localStorage.setItem(migrationKey, 'true'); } catch (e) {}
+                        return;
+                    }
+                }
+
+                const healthMap = new Map();
+                const strengthMap = new Map();
+                const deletedSet = new Set();
+
+                // 1. Collect from local cache first
+                try {
+                    const localH = JSON.parse(localStorage.getItem('fittrack_local_health') || '[]');
+                    if (Array.isArray(localH)) {
+                        localH.forEach(item => {
+                            if (item && item.date) healthMap.set(item.date, { ...(healthMap.get(item.date) || {}), ...item });
+                        });
+                    }
+                    const localS = JSON.parse(localStorage.getItem('fittrack_local_strength') || '[]');
+                    if (Array.isArray(localS)) {
+                        localS.forEach(item => {
+                            if (item && item.date && item.exercise) {
+                                strengthMap.set(`${item.date}_${item.exercise.trim()}`, item);
+                            }
+                        });
+                    }
+                    const localD = JSON.parse(localStorage.getItem('fittrack_deleted_exercises') || '[]');
+                    if (Array.isArray(localD)) {
+                        localD.forEach(ex => {
+                            if (typeof ex === 'string' && ex.trim()) deletedSet.add(ex.trim().slice(0, 100));
+                        });
+                    }
+                } catch (e) {}
+
+                // 2. Try reading legacy root-level Firestore collections (works while Test Mode is still active)
+                try {
+                    const [oldH, oldS, oldD] = await Promise.all([
+                        window.firebaseDb.collection('fittrack_health').get(),
+                        window.firebaseDb.collection('fittrack_strength').get(),
+                        window.firebaseDb.collection('fittrack_settings').doc('deleted_exercises').get()
+                    ]);
+                    oldH.forEach(doc => {
+                        const d = doc.data();
+                        if (d && d.date) {
+                            healthMap.set(d.date, { ...(healthMap.get(d.date) || {}), ...d });
+                        }
+                    });
+                    oldS.forEach(doc => {
+                        const d = doc.data();
+                        if (d && d.date && d.exercise) {
+                            strengthMap.set(`${d.date}_${d.exercise.trim()}`, d);
+                        }
+                    });
+                    if (oldD.exists && Array.isArray(oldD.data().exercises)) {
+                        oldD.data().exercises.forEach(ex => {
+                            if (typeof ex === 'string' && ex.trim()) deletedSet.add(ex.trim().slice(0, 100));
+                        });
+                    }
+                } catch (legacyErr) {
+                    console.info('Ingen læseadgang til gamle root-collections (forventet efter regler er låst):', legacyErr.code || legacyErr.message);
+                }
+
+                let migratedCount = 0;
+
+                for (const h of healthMap.values()) {
+                    const payload = window.buildSafeHealthDocPayload(h.date, h);
+                    if (payload) {
+                        await userRef.collection('fittrack_health').doc(h.date).set(payload, { merge: true });
+                        migratedCount++;
+                    }
+                }
+
+                for (const s of strengthMap.values()) {
+                    const built = window.buildSafeStrengthDocPayload(s.date, s.exercise, s.weight);
+                    if (built) {
+                        await userRef.collection('fittrack_strength').doc(built.docId).set(built.payload, { merge: true });
+                        migratedCount++;
+                    }
+                }
+
+                if (deletedSet.size > 0) {
+                    const deletedList = Array.from(deletedSet).slice(0, 200);
+                    await userRef.collection('fittrack_settings').doc('deleted_exercises').set({
+                        exercises: deletedList,
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    }, { merge: true });
+                }
+
+                try { localStorage.setItem(migrationKey, 'true'); } catch (e) {}
+
+                if (migratedCount > 0) {
+                    window.updateFirebaseStatusUI(true, `Logget ind som ${user.email || user.uid} — ${migratedCount} poster sikret i din private konto`);
+                    if (typeof showToast === 'function') {
+                        showToast(`🔐 Overførte ${migratedCount} eksisterende målinger til din private konto!`);
+                    }
+                } else if (forceManual && typeof showToast === 'function') {
+                    showToast('Ingen ekstra ældre data fundet at overføre');
+                }
+            } catch (err) {
+                console.warn('Fejl under datamigrering:', err);
+                if (forceManual && typeof showToast === 'function') {
+                    showToast('Kunne ikke migrere data: ' + err.message, true);
+                }
+            }
+        };
+
+        // Firebase Realtime Listener setup (strictly user-scoped)
+        window.setupFirebaseListeners = function(uid) {
+            if (!window.firebaseDb || !uid) return;
 
             if (window.unsubscribeHealth) window.unsubscribeHealth();
             if (window.unsubscribeStrength) window.unsubscribeStrength();
             if (window.unsubscribeSettings) window.unsubscribeSettings();
 
+            const userRef = window.firebaseDb.collection('users').doc(uid);
+
             // 1. Health entries
-            window.unsubscribeHealth = window.firebaseDb.collection('fittrack_health')
+            window.unsubscribeHealth = userRef.collection('fittrack_health')
                 .onSnapshot(snapshot => {
                     const items = [];
                     snapshot.forEach(doc => {
@@ -183,11 +525,11 @@
                     if (window.mergeAndRenderData) window.mergeAndRenderData();
                 }, err => {
                     console.warn("Firestore sundheds-fejl:", err);
-                    window.updateFirebaseStatusUI(false, `Læsefejl (Sundhed): ${err.message}`);
+                    window.updateFirebaseStatusUI(true, `Læsefejl (Sundhed): ${err.message}`);
                 });
 
             // 2. Strength entries
-            window.unsubscribeStrength = window.firebaseDb.collection('fittrack_strength')
+            window.unsubscribeStrength = userRef.collection('fittrack_strength')
                 .onSnapshot(snapshot => {
                     const items = [];
                     snapshot.forEach(doc => {
@@ -206,11 +548,11 @@
                     if (window.mergeAndRenderData) window.mergeAndRenderData();
                 }, err => {
                     console.warn("Firestore styrke-fejl:", err);
-                    window.updateFirebaseStatusUI(false, `Læsefejl (Styrke): ${err.message}`);
+                    window.updateFirebaseStatusUI(true, `Læsefejl (Styrke): ${err.message}`);
                 });
 
             // 3. Settings / deleted exercises
-            window.unsubscribeSettings = window.firebaseDb.collection('fittrack_settings').doc('deleted_exercises')
+            window.unsubscribeSettings = userRef.collection('fittrack_settings').doc('deleted_exercises')
                 .onSnapshot(doc => {
                     if (doc.exists) {
                         const data = doc.data();
@@ -225,15 +567,17 @@
                 });
         };
 
-        // Initialize Firebase
+        // Initialize Firebase & Auth Observer
         window.initFirebase = async function(config, showToastNotification = false) {
             if (!config || !config.apiKey || !config.projectId) {
                 window.updateFirebaseStatusUI(false, "Ugyldig Firebase konfiguration.");
+                window.updateAuthUI(null);
                 return false;
             }
 
             if (typeof firebase === 'undefined') {
                 window.updateFirebaseStatusUI(false, "Firebase biblioteket kunne ikke hentes.");
+                window.updateAuthUI(null);
                 return false;
             }
 
@@ -245,6 +589,7 @@
                 }
 
                 window.firebaseDb = firebase.firestore();
+                window.firebaseAuth = firebase.auth();
                 window.firebaseConnected = true;
 
                 // Offline persistence for gym usage
@@ -254,8 +599,41 @@
                     console.warn("Firestore persistence:", persErr.code);
                 }
 
-                window.setupFirebaseListeners();
-                window.updateFirebaseStatusUI(true, `Forbundet til projekt: "${config.projectId}" (Firestore)`);
+                // Handle redirect login fallback if used on mobile
+                window.firebaseAuth.getRedirectResult().catch(redErr => {
+                    if (redErr && redErr.message) {
+                        console.warn("Auth redirect result fejl:", redErr);
+                    }
+                });
+
+                if (window.unsubscribeAuth) window.unsubscribeAuth();
+                window.unsubscribeAuth = window.firebaseAuth.onAuthStateChanged(async (user) => {
+                    window.authInitialized = true;
+                    window.currentUser = user;
+                    window.updateAuthUI(user);
+
+                    if (user) {
+                        window.updateFirebaseStatusUI(true, `Logget ind som ${user.email || user.uid} på projekt "${config.projectId}"`);
+                        if (window.hasConfirmedUserAnchor(user.uid)) {
+                            window.setupFirebaseListeners(user.uid);
+                            window.ensureUserRootDoc(user);
+                            window.migrateLegacyDataToUser(user, false);
+                        } else {
+                            await window.ensureUserRootDoc(user);
+                            await window.migrateLegacyDataToUser(user, false);
+                            window.setupFirebaseListeners(user.uid);
+                        }
+                    } else {
+                        if (window.unsubscribeHealth) window.unsubscribeHealth();
+                        if (window.unsubscribeStrength) window.unsubscribeStrength();
+                        if (window.unsubscribeSettings) window.unsubscribeSettings();
+                        window.updateFirebaseStatusUI(true, `Forbundet til "${config.projectId}" — log ind med Google for at synkronisere`);
+                        if (window.mergeAndRenderData) window.mergeAndRenderData();
+                    }
+                });
+
+                window.updateAuthUI(window.firebaseAuth.currentUser);
+                window.updateFirebaseStatusUI(true, `Forbundet til projekt: "${config.projectId}" (Afventer login-tjek...)`);
 
                 if (showToastNotification && typeof showToast === 'function') {
                     showToast(`🔥 Forbundet til Firebase (${config.projectId})!`);
@@ -264,6 +642,7 @@
             } catch (err) {
                 console.error("Firebase init fejl:", err);
                 window.updateFirebaseStatusUI(false, `Forbindelsesfejl: ${err.message}`);
+                window.updateAuthUI(null);
                 if (showToastNotification && typeof showToast === 'function') {
                     showToast(`Firebase fejl: ${err.message}`, true);
                 }
@@ -288,6 +667,7 @@
             if (!window.cloudDeletedExercises) window.cloudDeletedExercises = [];
 
             // Instant local state update
+            let wasDeletedExercise = false;
             if (type === 'health') {
                 const idx = window.cloudHealthEntries.findIndex(e => e.date === entry.date);
                 if (idx >= 0) {
@@ -296,7 +676,9 @@
                     window.cloudHealthEntries.push({ ...entry });
                 }
             } else if (type === 'strength') {
-                window.cloudDeletedExercises = window.cloudDeletedExercises.filter(ex => ex !== entry.exercise);
+                const cleanEx = String(entry.exercise || '').trim();
+                wasDeletedExercise = window.cloudDeletedExercises.includes(cleanEx);
+                window.cloudDeletedExercises = window.cloudDeletedExercises.filter(ex => ex !== cleanEx);
                 const idx = window.cloudStrengthEntries.findIndex(e => e.date === entry.date && e.exercise === entry.exercise);
                 if (idx >= 0) window.cloudStrengthEntries[idx] = entry;
                 else window.cloudStrengthEntries.push(entry);
@@ -312,33 +694,35 @@
                 window.mergeAndRenderData();
             }
 
-            // Write to Firebase Firestore in real-time
-            if (window.firebaseDb) {
+            // Write to Firebase Firestore in real-time (strictly user-scoped)
+            const userRef = window.getUserRootRef();
+            if (window.firebaseDb && !userRef) {
+                if (typeof showToast === 'function') {
+                    showToast('Gemt lokalt — log ind med Google øverst for at gemme i Firebase!', true);
+                }
+            } else if (userRef) {
                 try {
+                    if (window.hasConfirmedUserAnchor(window.currentUser.uid)) {
+                        window.ensureUserRootDoc(window.currentUser);
+                    } else {
+                        await window.ensureUserRootDoc(window.currentUser);
+                    }
                     if (type === 'health') {
-                        const updateDoc = {
-                            date: entry.date,
-                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                        };
-                        if (entry.weight !== undefined) updateDoc.weight = Number(entry.weight);
-                        if (entry.fat !== undefined) updateDoc.fat = Number(entry.fat);
-                        if (entry.muscle !== undefined) updateDoc.muscle = Number(entry.muscle);
-                        if (entry.vo2 !== undefined) updateDoc.vo2 = Number(entry.vo2);
-
-                        await window.firebaseDb.collection('fittrack_health').doc(entry.date).set(updateDoc, { merge: true });
+                        const updateDoc = window.buildSafeHealthDocPayload(entry.date, entry);
+                        if (updateDoc) {
+                            await userRef.collection('fittrack_health').doc(entry.date).set(updateDoc, { merge: true });
+                        }
                     } else if (type === 'strength') {
-                        const docId = `${entry.date}_${encodeURIComponent(entry.exercise.trim())}`;
-                        await window.firebaseDb.collection('fittrack_strength').doc(docId).set({
-                            date: entry.date,
-                            exercise: entry.exercise.trim(),
-                            weight: parseFloat(entry.weight) || 0,
-                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                        }, { merge: true });
+                        const built = window.buildSafeStrengthDocPayload(entry.date, entry.exercise, entry.weight);
+                        if (built) {
+                            await userRef.collection('fittrack_strength').doc(built.docId).set(built.payload, { merge: true });
+                        }
 
-                        if (window.cloudDeletedExercises.includes(entry.exercise.trim())) {
-                            window.cloudDeletedExercises = window.cloudDeletedExercises.filter(ex => ex !== entry.exercise.trim());
-                            await window.firebaseDb.collection('fittrack_settings').doc('deleted_exercises').set({
-                                exercises: window.cloudDeletedExercises
+                        if (wasDeletedExercise) {
+                            window.cloudDeletedExercises = window.cloudDeletedExercises.slice(0, 200);
+                            await userRef.collection('fittrack_settings').doc('deleted_exercises').set({
+                                exercises: window.cloudDeletedExercises,
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                             }, { merge: true });
                         }
                     }
@@ -368,11 +752,15 @@
 
         window.deleteExerciseFromCloud = async function(exerciseName) {
             if (!window.cloudDeletedExercises) window.cloudDeletedExercises = [];
-            if (!window.cloudDeletedExercises.includes(exerciseName)) {
-                window.cloudDeletedExercises.push(exerciseName);
+            const cleanName = String(exerciseName || '').trim().slice(0, 100);
+            if (!cleanName) return;
+
+            if (!window.cloudDeletedExercises.includes(cleanName)) {
+                window.cloudDeletedExercises.push(cleanName);
+                window.cloudDeletedExercises = window.cloudDeletedExercises.slice(0, 200);
             }
             if (window.cloudStrengthEntries) {
-                window.cloudStrengthEntries = window.cloudStrengthEntries.filter(e => e.exercise !== exerciseName);
+                window.cloudStrengthEntries = window.cloudStrengthEntries.filter(e => e.exercise !== cleanName);
             }
 
             try {
@@ -384,14 +772,21 @@
                 window.mergeAndRenderData();
             }
 
-            if (window.firebaseDb) {
+            const userRef = window.getUserRootRef();
+            if (userRef) {
                 try {
-                    await window.firebaseDb.collection('fittrack_settings').doc('deleted_exercises').set({
-                        exercises: window.cloudDeletedExercises
+                    if (window.hasConfirmedUserAnchor(window.currentUser.uid)) {
+                        window.ensureUserRootDoc(window.currentUser);
+                    } else {
+                        await window.ensureUserRootDoc(window.currentUser);
+                    }
+                    await userRef.collection('fittrack_settings').doc('deleted_exercises').set({
+                        exercises: window.cloudDeletedExercises,
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                     }, { merge: true });
 
-                    const snapshot = await window.firebaseDb.collection('fittrack_strength')
-                        .where('exercise', '==', exerciseName)
+                    const snapshot = await userRef.collection('fittrack_strength')
+                        .where('exercise', '==', cleanName)
                         .get();
                     const batch = window.firebaseDb.batch();
                     snapshot.forEach(doc => batch.delete(doc.ref));
@@ -409,7 +804,7 @@
                         method: 'POST',
                         mode: 'no-cors',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ type: 'deleteExercise', exercise: exerciseName })
+                        body: JSON.stringify({ type: 'deleteExercise', exercise: cleanName })
                     });
                 } catch (err) {}
             }
@@ -446,7 +841,13 @@
             if (window.unsubscribeHealth) window.unsubscribeHealth();
             if (window.unsubscribeStrength) window.unsubscribeStrength();
             if (window.unsubscribeSettings) window.unsubscribeSettings();
+            if (window.unsubscribeAuth) window.unsubscribeAuth();
+            if (window.firebaseAuth && window.firebaseAuth.currentUser) {
+                try { window.firebaseAuth.signOut(); } catch (e) {}
+            }
             window.firebaseDb = null;
+            window.firebaseAuth = null;
+            window.currentUser = null;
             window.firebaseConnected = false;
             try {
                 localStorage.removeItem('fittrack_firebase_config');
@@ -455,6 +856,7 @@
             const el = document.getElementById('firebaseConfigInput');
             if (el) el.value = '';
 
+            window.updateAuthUI(null);
             window.updateFirebaseStatusUI(false, "Firebase er afbrudt. Kører nu i lokal tilstand.");
             if (typeof showToast === 'function') showToast('Firebase forbindelsen er afbrudt');
             if (window.mergeAndRenderData) window.mergeAndRenderData();
@@ -465,8 +867,14 @@
                 if (typeof showToast === 'function') showToast('Tilslut venligst Firebase først!', true);
                 return;
             }
+            const userRef = window.getUserRootRef();
+            if (!userRef) {
+                if (typeof showToast === 'function') showToast('Log venligst ind med Google først for at gemme data!', true);
+                return;
+            }
             try {
-                if (typeof showToast === 'function') showToast('Overfører dine data fra Google Sheet til Firebase Firestore...');
+                if (typeof showToast === 'function') showToast('Overfører dine data fra Google Sheet til din private Firebase-konto...');
+                await window.ensureUserRootDoc(window.currentUser);
 
                 // Use current sheet data if loaded, otherwise use verified Google Sheet data
                 const targetHealth = (sheetHealthData && sheetHealthData.length > 0) ? sheetHealthData : [
@@ -491,30 +899,23 @@
                 let countS = 0;
 
                 for (const h of targetHealth) {
-                    await window.firebaseDb.collection('fittrack_health').doc(h.date).set({
-                        date: h.date,
-                        weight: parseFloat(h.weight) || 0,
-                        fat: parseFloat(h.fat) || 0,
-                        muscle: parseFloat(h.muscle) || 0,
-                        vo2: parseFloat(h.vo2) || 0,
-                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                    }, { merge: true });
-                    countH++;
+                    const payload = window.buildSafeHealthDocPayload(h.date, h);
+                    if (payload) {
+                        await userRef.collection('fittrack_health').doc(h.date).set(payload, { merge: true });
+                        countH++;
+                    }
                 }
 
                 for (const s of targetStrength) {
-                    const docId = `${s.date}_${encodeURIComponent(s.exercise.trim())}`;
-                    await window.firebaseDb.collection('fittrack_strength').doc(docId).set({
-                        date: s.date,
-                        exercise: s.exercise.trim(),
-                        weight: parseFloat(s.weight) || 0,
-                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                    }, { merge: true });
-                    countS++;
+                    const built = window.buildSafeStrengthDocPayload(s.date, s.exercise, s.weight);
+                    if (built) {
+                        await userRef.collection('fittrack_strength').doc(built.docId).set(built.payload, { merge: true });
+                        countS++;
+                    }
                 }
 
                 if (typeof showToast === 'function') {
-                    showToast(`🎉 Succes! Overførte ${countH} sundheds- og ${countS} styrkeposter fra dit Google Sheet til Firebase.`);
+                    showToast(`🎉 Succes! Overførte ${countH} sundheds- og ${countS} styrkeposter til din private Firebase-konto.`);
                 }
             } catch (err) {
                 console.error("Fejl ved overførsel til Firebase:", err);
@@ -590,6 +991,15 @@
                     <span class="w-1.5 h-1.5 rounded-full bg-sage-400 animate-pulse"></span>
                     <span id="dataStatusText" class="font-medium text-xs">Demo Data</span>
                 </div>
+                <button id="headerLoginBtn" onclick="window.signInWithGoogle()" class="hidden px-3 py-2 glass-card hover:bg-slate-800/80 active:scale-95 text-copper-300 border-copper-500/30 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all">
+                    <i class="fa-brands fa-google text-xs"></i>
+                    <span>Log ind</span>
+                </button>
+                <button id="headerUserBadge" onclick="switchTab('setup')" title="Konto & Sikkerhed" class="hidden px-2.5 py-1.5 glass-card hover:bg-slate-800/80 active:scale-95 text-slate-200 rounded-xl text-xs font-medium flex items-center gap-2 transition-all">
+                    <img id="headerUserAvatar" src="" alt="" class="hidden w-5 h-5 rounded-full object-cover border border-white/10">
+                    <i class="fa-solid fa-shield-halved text-sage-400 text-[11px]"></i>
+                    <span id="headerUserName" class="hidden md:inline max-w-[100px] truncate">Konto</span>
+                </button>
                 <button onclick="openQuickLogModal()" class="px-3.5 py-2 sm:px-4 sm:py-2 bg-gradient-to-r from-sage-500 to-teal-600 hover:from-sage-400 hover:to-teal-500 active:scale-95 text-slate-950 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 shadow-lg shadow-sage-950/40 border border-sage-400/20 transition-all">
                     <i class="fa-solid fa-plus text-xs"></i>
                     <span>Log Data</span>
@@ -624,6 +1034,23 @@
 
     <!-- Main Content Container -->
     <main class="max-w-7xl mx-auto px-4 py-6">
+
+        <!-- AUTH SIGN-IN BANNER (Shown when Firebase is configured but user is signed out) -->
+        <div id="authLoginBanner" class="hidden glass-card rounded-2xl p-4 sm:p-5 mb-6 border border-copper-500/30 bg-gradient-to-r from-copper-500/10 via-slate-900/70 to-sage-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex items-start sm:items-center gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-copper-500/15 border border-copper-500/30 flex items-center justify-center text-copper-400 shrink-0">
+                    <i class="fa-solid fa-lock text-sm"></i>
+                </div>
+                <div>
+                    <h2 class="text-sm sm:text-base font-medium text-white">Log ind for at aktivere din private Firebase-database</h2>
+                    <p class="text-xs text-slate-300 font-light mt-0.5">Din database er nu sikret med brugerlogin. Log ind med din Google-konto for at hente og gemme dine træninger og målinger i skyen.</p>
+                </div>
+            </div>
+            <button type="button" onclick="window.signInWithGoogle()" class="px-4 py-2.5 bg-white hover:bg-slate-100 active:scale-95 text-slate-950 font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-lg flex items-center justify-center gap-2 shrink-0">
+                <i class="fa-brands fa-google text-slate-900"></i>
+                <span>Log ind med Google</span>
+            </button>
+        </div>
 
         <!-- TAB 1: HEALTH METRICS -->
         <section id="section-health" class="tab-section space-y-6">
@@ -861,9 +1288,51 @@
                     </div>
                 </div>
 
-                <p class="text-slate-300 text-sm leading-relaxed mb-6 font-light">
-                    Når Firebase er forbundet, gemmes alle registreringer fra <b class="font-medium text-white">+ Log Data</b> og hurtig-justeringer direkte i din egen sikre Google Firebase database i realtid. Du kan logge nede i træningscenteret fra din mobil, og det opdateres øjeblikkeligt her!
+                <p class="text-slate-300 text-sm leading-relaxed mb-5 font-light">
+                    Når Firebase er forbundet og du er logget ind med Google, gemmes alle registreringer fra <b class="font-medium text-white">+ Log Data</b> og hurtig-justeringer privat under din brugerkonto i realtid.
                 </p>
+
+                <!-- Google Auth Account Box -->
+                <div class="mb-6 bg-slate-950/60 border border-white/5 rounded-xl p-4 sm:p-5">
+                    <div id="setupAuthLoggedOut" class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex items-center gap-3">
+                            <div class="w-9 h-9 rounded-xl bg-copper-500/15 border border-copper-500/20 flex items-center justify-center text-copper-400 text-sm">
+                                <i class="fa-solid fa-user-lock"></i>
+                            </div>
+                            <div>
+                                <h3 class="text-sm font-medium text-white">Brugerlogin (Google Authentication)</h3>
+                                <p class="text-xs text-slate-400 font-light">Påkrævet når Firestore-reglerne låses til din private konto</p>
+                            </div>
+                        </div>
+                        <button type="button" onclick="window.signInWithGoogle()" class="px-4 py-2.5 bg-white hover:bg-slate-100 active:scale-95 text-slate-950 font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-md flex items-center justify-center gap-2">
+                            <i class="fa-brands fa-google"></i>
+                            <span>Log ind med Google</span>
+                        </button>
+                    </div>
+
+                    <div id="setupAuthLoggedIn" class="hidden flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div class="flex items-center gap-3">
+                            <img id="setupAuthUserAvatar" src="" alt="" class="hidden w-10 h-10 rounded-full object-cover border border-sage-500/30">
+                            <div>
+                                <div class="flex items-center gap-2">
+                                    <span id="setupAuthUserName" class="text-sm font-medium text-white">Logget ind</span>
+                                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-sage-500/15 text-sage-300 border border-sage-500/30 font-medium">Sikret</span>
+                                </div>
+                                <p id="setupAuthUserEmail" class="text-xs text-slate-400 font-light">--</p>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" onclick="if(window.currentUser) window.migrateLegacyDataToUser(window.currentUser, true)" class="px-3.5 py-2 glass-card hover:bg-slate-800 active:scale-95 text-sage-300 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5">
+                                <i class="fa-solid fa-arrow-right-arrow-left text-[11px]"></i>
+                                <span>Migrer gamle data</span>
+                            </button>
+                            <button type="button" onclick="window.signOutUser()" class="px-3.5 py-2 glass-card hover:bg-rose-500/10 hover:text-rose-300 active:scale-95 text-slate-300 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5">
+                                <i class="fa-solid fa-right-from-bracket text-[11px]"></i>
+                                <span>Log ud</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
 
                 <!-- 3-Step Setup Guide -->
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
@@ -877,17 +1346,17 @@
 
                     <div class="glass-card rounded-xl p-4">
                         <div class="w-7 h-7 rounded-lg bg-copper-500/15 text-copper-300 font-medium text-xs flex items-center justify-center mb-3">2</div>
-                        <h3 class="font-medium text-white text-sm mb-1">Aktivér Firestore</h3>
+                        <h3 class="font-medium text-white text-sm mb-1">Aktivér Firestore &amp; Login</h3>
                         <p class="text-xs text-slate-400 font-light">
-                            I menuen til venstre: Vælg <b>Databases & Storage &rarr; Firestore</b> &rarr; <b>Create database</b> &rarr; Vælg lokation &rarr; Vælg <b>"Start in test mode"</b>.
+                            Aktivér <b>Authentication &rarr; Sign-in method &rarr; Google</b>, og indsæt sikkerhedsreglerne fra filen <code class="text-sage-300">firestore.rules</code> under <b>Firestore &rarr; Rules</b>.
                         </p>
                     </div>
 
                     <div class="glass-card rounded-xl p-4">
                         <div class="w-7 h-7 rounded-lg bg-copper-500/15 text-copper-300 font-medium text-xs flex items-center justify-center mb-3">3</div>
-                        <h3 class="font-medium text-white text-sm mb-1">Kopier din Web-config</h3>
+                        <h3 class="font-medium text-white text-sm mb-1">Kopier Web-config &amp; Log ind</h3>
                         <p class="text-xs text-slate-400 font-light">
-                            Klik på tandhjulet ⚙️ <b>Project Settings</b> &rarr; scroll ned til <i>"Your apps"</i> &rarr; klik på Web-ikonet <b>&lt;/&gt;</b> &rarr; kopier <b>firebaseConfig</b> blokken og indsæt den nedenfor!
+                            Klik på ⚙️ <b>Project Settings</b> &rarr; <b>Your apps (&lt;/&gt;)</b> &rarr; indsæt <b>firebaseConfig</b> nedenfor, og klik på <b>"Log ind med Google"</b>!
                         </p>
                     </div>
                 </div>
@@ -1357,8 +1826,10 @@
 
                 const statusEl = document.getElementById('dataStatusText');
                 if (statusEl) {
-                    if (hasFirebase) {
+                    if (hasFirebase && window.currentUser) {
                         statusEl.innerText = `🔥 Firebase Live (${healthData.length + strengthData.length})`;
+                    } else if (hasFirebase) {
+                        statusEl.innerText = 'Log ind for Firebase';
                     } else if (hasRealSheetData) {
                         statusEl.innerText = `Live Sheet (${sheetHealthData.length + sheetStrengthData.length})`;
                     } else {
@@ -2227,6 +2698,11 @@
 
         function refreshData() {
             if (window.firebaseDb) {
+                if (!window.currentUser) {
+                    window.mergeAndRenderData();
+                    showToast('Log ind med Google for at synkronisere med Firebase', true);
+                    return;
+                }
                 window.mergeAndRenderData();
                 showToast('🔥 Firebase synkroniseres automatisk i realtid!');
                 return;

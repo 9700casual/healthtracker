@@ -1,0 +1,293 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (FitTrack Pro - mit-fittrack)
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users
+// Document ID: {userId} (must match authenticated request.auth.uid)
+// Fields:
+//   - uid: string (required, immutable, must equal userId and request.auth.uid) - owner anchor
+//   - updatedAt: timestamp (required, recent server timestamp) - last activity timestamp
+//   Note: Zero PII (no email, name, or photoURL) is stored in Firestore.
+//
+// Subcollection: users/{userId}/fittrack_health
+// Document ID: {dateId} (format: YYYY-MM-DD)
+// Fields:
+//   - date: string (required, immutable, matches dateId and YYYY-MM-DD) - measurement date
+//   - weight: number (optional, > 0 && <= 500) - body weight in kg
+//   - fat: number (optional, > 0 && <= 100) - body fat percentage
+//   - muscle: number (optional, > 0 && <= 100) - muscle mass percentage
+//   - vo2: number (optional, > 0 && <= 150) - VO2 Max score
+//   - updatedAt: timestamp (required, recent server timestamp) - server write timestamp
+//   Note: At least one metric (weight, fat, muscle, or vo2) must be present in the document.
+//   Supports partial { merge: true } updates (e.g., logging weight first, fat later).
+//
+// Subcollection: users/{userId}/fittrack_strength
+// Document ID: {entryId} (format: ${date}_${encodeURIComponent(exercise)}, length 12..150)
+// Fields:
+//   - date: string (required, immutable, format YYYY-MM-DD) - workout date
+//   - exercise: string (required, immutable, length 1..100, non-blank) - exercise name
+//   - weight: number (required, >= 0 && <= 2000) - load in kg
+//   - updatedAt: timestamp (required, recent server timestamp) - server write timestamp
+//
+// Subcollection: users/{userId}/fittrack_settings
+// Document ID: deleted_exercises (only allowed settingId)
+// Fields:
+//   - exercises: list (required, 0..200 elements, non-empty strings 1..100 chars) - hidden/deleted exercise names
+//   - updatedAt: timestamp (required, recent server timestamp) - server write timestamp
+//
+// Legacy Root Collections (Explicitly Denied):
+//   - /fittrack_health/{docId}
+//   - /fittrack_strength/{docId}
+//   - /fittrack_settings/{docId}
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if authenticated user owns the path userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if authenticated user owns the existing document via its uid field
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // Verify uid hasn't been tampered with on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate that a timestamp is recent (within the last 5 minutes and not in the future)
+    function isRecent(time) {
+      return time is timestamp &&
+             time > request.time - duration.value(5, 'm') &&
+             time <= request.time;
+    }
+
+    // Validate YYYY-MM-DD date string format.
+    // Note: Validates format and month/day ranges (01-12, 01-31) only;
+    // regex alone does not reject calendar anomalies such as Feb 30.
+    function isValidIsoDate(dateStr) {
+      return dateStr is string &&
+             dateStr.size() == 10 &&
+             dateStr.matches("^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$");
+    }
+
+    // Ensure the parent /users/{userId} anchor document exists (prevents orphaned subcollections)
+    function userDocExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // Validate a single exercise name string (1..100 non-whitespace chars)
+    function isValidExerciseName(name) {
+      return name is string &&
+             name.size() >= 1 &&
+             name.size() <= 100 &&
+             name.trim().size() >= 1;
+    }
+
+    // Validate optional bounded numeric field if present on document
+    function isValidOptionalMetric(data, field, minExclusive, maxInclusive) {
+      return !(field in data) ||
+             (data[field] is number &&
+              data[field] > minExclusive &&
+              data[field] <= maxInclusive);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    // Validator for /users/{userId}
+    function isValidUserRoot(userId, data) {
+      return hasOnlyAllowedFields(['uid', 'updatedAt']) &&
+             hasRequiredFields(['uid', 'updatedAt']) &&
+             data.uid is string &&
+             data.uid == userId &&
+             data.uid == request.auth.uid &&
+             isRecent(data.updatedAt);
+    }
+
+    // Validator for /users/{userId}/fittrack_health/{dateId}
+    function isValidHealthEntry(dateId, data) {
+      return hasOnlyAllowedFields(['date', 'weight', 'fat', 'muscle', 'vo2', 'updatedAt']) &&
+             hasRequiredFields(['date', 'updatedAt']) &&
+             isValidIsoDate(data.date) &&
+             data.date == dateId &&
+             isRecent(data.updatedAt) &&
+             ('weight' in data || 'fat' in data || 'muscle' in data || 'vo2' in data) &&
+             isValidOptionalMetric(data, 'weight', 0, 500) &&
+             isValidOptionalMetric(data, 'fat', 0, 100) &&
+             isValidOptionalMetric(data, 'muscle', 0, 100) &&
+             isValidOptionalMetric(data, 'vo2', 0, 150);
+    }
+
+    // Validator for /users/{userId}/fittrack_strength/{entryId}
+    function isValidStrengthEntry(entryId, data) {
+      return hasOnlyAllowedFields(['date', 'exercise', 'weight', 'updatedAt']) &&
+             hasRequiredFields(['date', 'exercise', 'weight', 'updatedAt']) &&
+             isValidIsoDate(data.date) &&
+             isValidExerciseName(data.exercise) &&
+             data.weight is number &&
+             data.weight >= 0 &&
+             data.weight <= 2000 &&
+             isRecent(data.updatedAt) &&
+             entryId.size() >= 12 &&
+             entryId.size() <= 150 &&
+             entryId.matches("^" + data.date + "_[A-Za-z0-9_.!~*'()%-]+$");
+    }
+
+    // Validator for exercises array on deleted_exercises setting document.
+    // Note: Firestore Rules CEL does not support loops over variable-length lists
+    // up to 200 elements within the 1,000-expression evaluation limit, so we enforce
+    // list type, max size 200, non-null/non-bool/non-empty membership across the full
+    // list, and strict string/length checks on boundary elements ([0], [1], [size-2], [size-1]).
+    function isValidDeletedExercisesList(exercises) {
+      return exercises is list &&
+             exercises.size() >= 0 &&
+             exercises.size() <= 200 &&
+             !(null in exercises) &&
+             !(true in exercises) &&
+             !(false in exercises) &&
+             !('' in exercises) &&
+             (exercises.size() == 0 || isValidExerciseName(exercises[0])) &&
+             (exercises.size() <= 1 || isValidExerciseName(exercises[exercises.size() - 1])) &&
+             (exercises.size() <= 2 || isValidExerciseName(exercises[1])) &&
+             (exercises.size() <= 3 || isValidExerciseName(exercises[exercises.size() - 2]));
+    }
+
+    // Validator for /users/{userId}/fittrack_settings/deleted_exercises
+    function isValidDeletedExercisesDoc(data) {
+      return hasOnlyAllowedFields(['exercises', 'updatedAt']) &&
+             hasRequiredFields(['exercises', 'updatedAt']) &&
+             isValidDeletedExercisesList(data.exercises) &&
+             isRecent(data.updatedAt);
+    }
+
+    // ===============================================================
+    // User-Scoped Collections
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       uidUnchanged() &&
+                       isValidUserRoot(userId, request.resource.data);
+      allow update: if isOwner(userId) &&
+                       isDocOwner() &&
+                       uidNotModified() &&
+                       areImmutableFieldsUnchanged(['uid']) &&
+                       isValidUserRoot(userId, request.resource.data);
+      // Prevent deleting user anchor document (avoids orphaned subcollections)
+      allow delete: if false;
+
+      // Health measurements: /users/{userId}/fittrack_health/{dateId}
+      match /fittrack_health/{dateId} {
+        allow read: if isOwner(userId) && userDocExists(userId);
+        allow create: if isOwner(userId) &&
+                         userDocExists(userId) &&
+                         isValidHealthEntry(dateId, request.resource.data);
+        allow update: if isOwner(userId) &&
+                         userDocExists(userId) &&
+                         areImmutableFieldsUnchanged(['date']) &&
+                         isValidHealthEntry(dateId, request.resource.data);
+        // App does not delete health entries; deny by default (least privilege)
+        allow delete: if false;
+      }
+
+      // Strength entries: /users/{userId}/fittrack_strength/{entryId}
+      match /fittrack_strength/{entryId} {
+        allow read: if isOwner(userId) && userDocExists(userId);
+        allow create: if isOwner(userId) &&
+                         userDocExists(userId) &&
+                         isValidStrengthEntry(entryId, request.resource.data);
+        allow update: if isOwner(userId) &&
+                         userDocExists(userId) &&
+                         areImmutableFieldsUnchanged(['date', 'exercise']) &&
+                         isValidStrengthEntry(entryId, request.resource.data);
+        // Supports batch.delete() when removing an exercise across all dates;
+        // omit exists() here so deleting >20 entries cannot hit the 20-call batch limit.
+        allow delete: if isOwner(userId);
+      }
+
+      // User settings: /users/{userId}/fittrack_settings/{settingId}
+      match /fittrack_settings/{settingId} {
+        allow read: if isOwner(userId) &&
+                       userDocExists(userId) &&
+                       settingId == 'deleted_exercises';
+        allow create: if isOwner(userId) &&
+                         userDocExists(userId) &&
+                         settingId == 'deleted_exercises' &&
+                         isValidDeletedExercisesDoc(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         userDocExists(userId) &&
+                         settingId == 'deleted_exercises' &&
+                         isValidDeletedExercisesDoc(request.resource.data);
+        // App updates the deleted_exercises array instead of deleting the doc
+        allow delete: if false;
+      }
+    }
+
+    // ===============================================================
+    // Explicit Denial of Legacy Unscoped Root Collections
+    // ===============================================================
+
+    match /fittrack_health/{docId} {
+      allow read, write: if false;
+    }
+
+    match /fittrack_strength/{docId} {
+      allow read, write: if false;
+    }
+
+    match /fittrack_settings/{docId} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Default Deny All Other Paths
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
