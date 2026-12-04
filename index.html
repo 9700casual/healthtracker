@@ -163,9 +163,103 @@
             }
         };
 
+        // Copy current hostname for Firebase Authorized Domains setup
+        window.copyCurrentDomain = function() {
+            const host = window.location.hostname || '';
+            if (!host) return;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(host).then(() => {
+                    if (typeof showToast === 'function') showToast(`Kopierede domænet "${host}"!`);
+                }).catch(() => {});
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = host;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                if (typeof showToast === 'function') showToast(`Kopierede domænet "${host}"!`);
+            }
+        };
+
+        // Generate #fb= setup link for another browser / mobile device on Vercel
+        window.copyMobileSetupLink = function() {
+            const configStr = localStorage.getItem('fittrack_firebase_config') ||
+                (window.DEFAULT_FIREBASE_CONFIG ? JSON.stringify(window.DEFAULT_FIREBASE_CONFIG) : '');
+            if (!configStr) {
+                if (typeof showToast === 'function') showToast('Tilslut Firebase her først, før du kan kopiere linket.', true);
+                return;
+            }
+            const urlInput = document.getElementById('mobileShareTargetUrl');
+            let targetUrl = (urlInput && urlInput.value.trim()) ? urlInput.value.trim() : window.location.origin + window.location.pathname;
+            if (!/^https?:\/\//i.test(targetUrl)) {
+                targetUrl = 'https://' + targetUrl;
+            }
+            const baseUrl = targetUrl.split('#')[0];
+
+            try {
+                const bytes = new TextEncoder().encode(configStr);
+                let binStr = '';
+                for (let i = 0; i < bytes.length; i++) binStr += String.fromCharCode(bytes[i]);
+                const b64 = btoa(binStr).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                const fullLink = `${baseUrl}#fb=${b64}`;
+
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(fullLink).then(() => {
+                        if (typeof showToast === 'function') showToast('Mobil opsætnings-link kopieret! Åbn linket på mobilen.');
+                    }).catch(() => {
+                        window.prompt('Kopier dette link og åbn det på din mobil:', fullLink);
+                    });
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = fullLink;
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                    if (typeof showToast === 'function') showToast('Mobil opsætnings-link kopieret! Åbn linket på mobilen.');
+                }
+            } catch (e) {
+                if (typeof showToast === 'function') showToast('Kunne ikke oprette link: ' + e.message, true);
+            }
+        };
+
+        // Persistent Auth Diagnostic Error Display (visible right inside top banner + settings box)
+        window.showAuthDiagnostic = function(message, unauthorizedHost = '') {
+            const boxes = [
+                { box: 'authBannerError', text: 'authBannerErrorText', domainRow: 'authBannerDomainRow', domainText: 'authBannerDomainName' },
+                { box: 'setupAuthErrorBox', text: 'setupAuthErrorText', domainRow: null, domainText: null }
+            ];
+            boxes.forEach(b => {
+                const boxEl = document.getElementById(b.box);
+                const textEl = document.getElementById(b.text);
+                if (!boxEl || !textEl) return;
+                if (message) {
+                    textEl.textContent = message;
+                    boxEl.classList.remove('hidden');
+                } else {
+                    textEl.textContent = '';
+                    boxEl.classList.add('hidden');
+                }
+                if (b.domainRow && b.domainText) {
+                    const dRow = document.getElementById(b.domainRow);
+                    const dText = document.getElementById(b.domainText);
+                    if (dRow && dText) {
+                        if (unauthorizedHost) {
+                            dText.textContent = unauthorizedHost;
+                            dRow.classList.remove('hidden');
+                        } else {
+                            dRow.classList.add('hidden');
+                        }
+                    }
+                }
+            });
+        };
+
         // Update Auth UI across Header, Banner and Settings Tab
         window.updateAuthUI = function(user) {
             const authBanner = document.getElementById('authLoginBanner');
+            const missingConfigBanner = document.getElementById('firebaseMissingBanner');
             const headerLoginBtn = document.getElementById('headerLoginBtn');
             const headerUserBadge = document.getElementById('headerUserBadge');
             const headerUserName = document.getElementById('headerUserName');
@@ -176,10 +270,18 @@
             const setupUserName = document.getElementById('setupAuthUserName');
             const setupUserEmail = document.getElementById('setupAuthUserEmail');
             const setupUserAvatar = document.getElementById('setupAuthUserAvatar');
+            const mobileShareBox = document.getElementById('mobileConfigShareBox');
 
             const hasDb = !!window.firebaseDb;
 
+            if (mobileShareBox) {
+                if (hasDb) mobileShareBox.classList.remove('hidden');
+                else mobileShareBox.classList.add('hidden');
+            }
+
             if (user) {
+                window.showAuthDiagnostic('');
+                if (missingConfigBanner) missingConfigBanner.classList.add('hidden');
                 if (authBanner) authBanner.classList.add('hidden');
                 if (headerLoginBtn) headerLoginBtn.classList.add('hidden');
                 if (headerUserBadge) headerUserBadge.classList.remove('hidden');
@@ -210,9 +312,11 @@
             } else {
                 if (headerUserBadge) headerUserBadge.classList.add('hidden');
                 if (hasDb) {
+                    if (missingConfigBanner) missingConfigBanner.classList.add('hidden');
                     if (authBanner) authBanner.classList.remove('hidden');
                     if (headerLoginBtn) headerLoginBtn.classList.remove('hidden');
                 } else {
+                    if (missingConfigBanner) missingConfigBanner.classList.remove('hidden');
                     if (authBanner) authBanner.classList.add('hidden');
                     if (headerLoginBtn) headerLoginBtn.classList.add('hidden');
                 }
@@ -249,15 +353,19 @@
 
         // Sign In / Sign Out Handlers
         window.signInWithGoogle = async function() {
+            window.showAuthDiagnostic('');
             if (window.location.protocol === 'file:') {
                 const msg = 'Google-login kræver http://localhost eller https:// (virker ikke direkte fra file://).';
                 if (typeof showToast === 'function') showToast(msg, true);
+                window.showAuthDiagnostic(msg);
                 window.updateFirebaseStatusUI(false, msg);
                 return;
             }
 
             if (!window.firebaseAuth) {
-                if (typeof showToast === 'function') showToast('Tilslut venligst Firebase i fanen "Database & Sky" først.', true);
+                const msg = 'Firebase-opsætningen mangler på denne enhed/browser. Gå til fanen "Database & Sky" og indsæt din Firebase Config.';
+                if (typeof showToast === 'function') showToast(msg, true);
+                window.showAuthDiagnostic(msg);
                 if (typeof switchTab === 'function') switchTab('setup');
                 return;
             }
@@ -270,30 +378,39 @@
                 if (typeof showToast === 'function') showToast('Logget ind med Google! Synkroniserer...');
             } catch (err) {
                 console.warn('Google Auth popup fejl:', err.code, err.message);
+                const host = window.location.hostname || 'dette domæne';
                 if (err.code === 'auth/popup-blocked') {
+                    const msg = `Din mobilbrowser blokerede login-vinduet (popup). Prøv redirect-login...`;
+                    window.showAuthDiagnostic(msg);
                     try {
+                        try { sessionStorage.setItem('fittrack_redirect_pending', '1'); } catch (e) {}
                         await window.firebaseAuth.signInWithRedirect(provider);
                     } catch (redErr) {
+                        try { sessionStorage.removeItem('fittrack_redirect_pending'); } catch (e) {}
+                        window.showAuthDiagnostic('Login fejl: ' + redErr.message);
                         if (typeof showToast === 'function') showToast('Login fejl: ' + redErr.message, true);
                     }
                     return;
                 }
                 if (err.code === 'auth/unauthorized-domain') {
-                    const host = window.location.hostname || 'dette domæne';
-                    const msg = `Domænet "${host}" mangler under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+                    const msg = `Domænet "${host}" er ikke godkendt i Firebase Console endnu. Tilføj det under Authentication -> Settings -> Authorized domains -> Add domain.`;
+                    window.showAuthDiagnostic(msg, host);
                     window.updateFirebaseStatusUI(true, msg);
-                    if (typeof showToast === 'function') showToast(msg, true);
+                    if (typeof showToast === 'function') showToast(`Tilføj "${host}" i Firebase Authorized domains`, true);
                     return;
                 }
                 if (err.code === 'auth/operation-not-allowed') {
-                    const msg = 'Google-login er endnu ikke aktiveret i Firebase Console (Authentication -> Sign-in method -> Google).';
+                    const msg = 'Google-login er ikke aktiveret endnu i Firebase Console (Authentication -> Sign-in method -> Google -> Enable -> Save).';
+                    window.showAuthDiagnostic(msg);
                     window.updateFirebaseStatusUI(true, msg);
                     if (typeof showToast === 'function') showToast(msg, true);
                     return;
                 }
                 if (err.code !== 'auth/popup-closed-by-user' && err.code !== 'auth/cancelled-popup-request') {
-                    if (typeof showToast === 'function') showToast('Login fejl: ' + err.message, true);
-                    window.updateFirebaseStatusUI(true, 'Login fejl: ' + err.message);
+                    const msg = `Login fejl (${err.code || 'ukendt'}): ${err.message}`;
+                    window.showAuthDiagnostic(msg);
+                    if (typeof showToast === 'function') showToast(msg, true);
+                    window.updateFirebaseStatusUI(true, msg);
                 }
             }
         };
@@ -599,10 +716,29 @@
                     console.warn("Firestore persistence:", persErr.code);
                 }
 
-                // Handle redirect login fallback if used on mobile
-                window.firebaseAuth.getRedirectResult().catch(redErr => {
+                // Handle redirect login fallback if used on mobile (including Safari ITP third-party storage failure detection)
+                window.firebaseAuth.getRedirectResult().then(result => {
+                    let pending = false;
+                    try {
+                        pending = sessionStorage.getItem('fittrack_redirect_pending') === '1';
+                        sessionStorage.removeItem('fittrack_redirect_pending');
+                    } catch (e) {}
+                    if (pending && (!result || !result.user) && !window.firebaseAuth.currentUser) {
+                        const host = window.location.hostname || 'dette domæne';
+                        const msg = `Mobilbrowseren blokerede login efter redirect (tredjeparts-cookies mellem ${host} og firebaseapp.com). Tryk "Log ind med Google" igen og vælg "Tillad pop-op", eller åbn siden direkte i Safari/Chrome.`;
+                        window.showAuthDiagnostic(msg);
+                        window.updateFirebaseStatusUI(true, msg);
+                    }
+                }).catch(redErr => {
+                    try { sessionStorage.removeItem('fittrack_redirect_pending'); } catch (e) {}
                     if (redErr && redErr.message) {
                         console.warn("Auth redirect result fejl:", redErr);
+                        const host = window.location.hostname || 'dette domæne';
+                        if (redErr.code === 'auth/unauthorized-domain') {
+                            window.showAuthDiagnostic(`Domænet "${host}" mangler under Firebase Authorized domains.`, host);
+                        } else {
+                            window.showAuthDiagnostic('Redirect-login fejl: ' + redErr.message);
+                        }
                     }
                 });
 
@@ -1035,21 +1171,53 @@
     <!-- Main Content Container -->
     <main class="max-w-7xl mx-auto px-4 py-6">
 
-        <!-- AUTH SIGN-IN BANNER (Shown when Firebase is configured but user is signed out) -->
-        <div id="authLoginBanner" class="hidden glass-card rounded-2xl p-4 sm:p-5 mb-6 border border-copper-500/30 bg-gradient-to-r from-copper-500/10 via-slate-900/70 to-sage-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <!-- MISSING CONFIG BANNER (Shown on new devices like Vercel when firebase-config.js is not present and localStorage is empty) -->
+        <div id="firebaseMissingBanner" class="hidden glass-card rounded-2xl p-4 sm:p-5 mb-6 border border-petroleum-500/30 bg-gradient-to-r from-petroleum-500/10 via-slate-900/70 to-copper-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div class="flex items-start sm:items-center gap-3.5">
-                <div class="w-10 h-10 rounded-xl bg-copper-500/15 border border-copper-500/30 flex items-center justify-center text-copper-400 shrink-0">
-                    <i class="fa-solid fa-lock text-sm"></i>
+                <div class="w-10 h-10 rounded-xl bg-petroleum-500/15 border border-petroleum-500/30 flex items-center justify-center text-petroleum-400 shrink-0">
+                    <i class="fa-solid fa-plug-circle-exclamation text-sm"></i>
                 </div>
                 <div>
-                    <h2 class="text-sm sm:text-base font-medium text-white">Log ind for at aktivere din private Firebase-database</h2>
-                    <p class="text-xs text-slate-300 font-light mt-0.5">Din database er nu sikret med brugerlogin. Log ind med din Google-konto for at hente og gemme dine træninger og målinger i skyen.</p>
+                    <h2 class="text-sm sm:text-base font-medium text-white">Firebase er ikke forbundet på denne enhed endnu</h2>
+                    <p class="text-xs text-slate-300 font-light mt-0.5">For sikkerhedens skyld ligger dine API-nøgler ikke på GitHub/Vercel som standard. Indsæt din Firebase Config under <b>Database &amp; Sky</b> eller åbn et opsætnings-link fra din computer.</p>
                 </div>
             </div>
-            <button type="button" onclick="window.signInWithGoogle()" class="px-4 py-2.5 bg-white hover:bg-slate-100 active:scale-95 text-slate-950 font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-lg flex items-center justify-center gap-2 shrink-0">
-                <i class="fa-brands fa-google text-slate-900"></i>
-                <span>Log ind med Google</span>
+            <button type="button" onclick="switchTab('setup')" class="px-4 py-2.5 bg-petroleum-500/20 hover:bg-petroleum-500/30 border border-petroleum-400/30 active:scale-95 text-petroleum-200 font-semibold rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shrink-0">
+                <i class="fa-solid fa-database text-xs"></i>
+                <span>Tilslut i Database &amp; Sky</span>
             </button>
+        </div>
+
+        <!-- AUTH SIGN-IN BANNER (Shown when Firebase is configured but user is signed out) -->
+        <div id="authLoginBanner" class="hidden glass-card rounded-2xl p-4 sm:p-5 mb-6 border border-copper-500/30 bg-gradient-to-r from-copper-500/10 via-slate-900/70 to-sage-500/10 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div class="flex items-start sm:items-center gap-3.5">
+                    <div class="w-10 h-10 rounded-xl bg-copper-500/15 border border-copper-500/30 flex items-center justify-center text-copper-400 shrink-0">
+                        <i class="fa-solid fa-lock text-sm"></i>
+                    </div>
+                    <div>
+                        <h2 class="text-sm sm:text-base font-medium text-white">Log ind for at aktivere din private Firebase-database</h2>
+                        <p class="text-xs text-slate-300 font-light mt-0.5">Din database er sikret med brugerlogin. Log ind med Google for at hente og gemme dine data i skyen.</p>
+                    </div>
+                </div>
+                <button type="button" onclick="window.signInWithGoogle()" class="px-4 py-2.5 bg-white hover:bg-slate-100 active:scale-95 text-slate-950 font-semibold rounded-xl text-xs sm:text-sm transition-all shadow-lg flex items-center justify-center gap-2 shrink-0">
+                    <i class="fa-brands fa-google text-slate-900"></i>
+                    <span>Log ind med Google</span>
+                </button>
+            </div>
+            <!-- Persistent Error / Domain Diagnostic Box inside banner -->
+            <div id="authBannerError" class="hidden p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-2">
+                <div class="flex items-start gap-2">
+                    <i class="fa-solid fa-triangle-exclamation text-rose-400 mt-0.5 shrink-0"></i>
+                    <span id="authBannerErrorText" class="leading-relaxed"></span>
+                </div>
+                <div id="authBannerDomainRow" class="hidden flex flex-wrap items-center gap-2 pt-1">
+                    <code id="authBannerDomainName" class="px-2 py-1 rounded bg-slate-950/80 border border-white/10 text-copper-300 font-mono text-[11px]"></code>
+                    <button type="button" onclick="window.copyCurrentDomain()" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium transition-all flex items-center gap-1">
+                        <i class="fa-regular fa-copy"></i> Kopier domæne
+                    </button>
+                </div>
+            </div>
         </div>
 
         <!-- TAB 1: HEALTH METRICS -->
@@ -1329,6 +1497,27 @@
                             <button type="button" onclick="window.signOutUser()" class="px-3.5 py-2 glass-card hover:bg-rose-500/10 hover:text-rose-300 active:scale-95 text-slate-300 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5">
                                 <i class="fa-solid fa-right-from-bracket text-[11px]"></i>
                                 <span>Log ud</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="setupAuthErrorBox" class="hidden mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-start gap-2">
+                        <i class="fa-solid fa-triangle-exclamation text-rose-400 mt-0.5 shrink-0"></i>
+                        <span id="setupAuthErrorText" class="leading-relaxed"></span>
+                    </div>
+
+                    <!-- Share config to mobile / Vercel -->
+                    <div id="mobileConfigShareBox" class="hidden mt-4 pt-4 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <h4 class="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                                <i class="fa-solid fa-mobile-screen-button text-petroleum-400"></i> Send opsætning til mobil (Vercel / ny enhed)
+                            </h4>
+                            <p class="text-[11px] text-slate-400 font-light mt-0.5">Indtast din Vercel-adresse (fx <code class="text-slate-300">healthtracker.vercel.app</code>) og kopier et 1-kliks link til mobilen.</p>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <input type="text" id="mobileShareTargetUrl" placeholder="https://din-app.vercel.app" class="w-44 sm:w-52 bg-slate-900/90 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-petroleum-500">
+                            <button type="button" onclick="window.copyMobileSetupLink()" class="px-3 py-1.5 bg-petroleum-500/20 hover:bg-petroleum-500/30 border border-petroleum-400/30 text-petroleum-200 rounded-lg text-xs font-medium transition-all whitespace-nowrap">
+                                <i class="fa-regular fa-copy mr-1"></i>Kopier link
                             </button>
                         </div>
                     </div>
@@ -1879,12 +2068,44 @@
             initHealthChart();
             initStrengthChart();
 
+            // 0. Support one-click mobile setup hash (#fb=...) and clean URL bar immediately
+            try {
+                if (window.location.hash && window.location.hash.includes('fb=')) {
+                    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+                    const fbB64 = hashParams.get('fb');
+                    if (fbB64) {
+                        const normB64 = fbB64.replace(/-/g, '+').replace(/_/g, '/');
+                        const binStr = atob(normB64);
+                        const bytes = new Uint8Array(binStr.length);
+                        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+                        const decoded = new TextDecoder().decode(bytes);
+                        const parsedFromHash = window.parseFirebaseConfigInput(decoded);
+                        if (parsedFromHash) {
+                            localStorage.setItem('fittrack_firebase_config', JSON.stringify(parsedFromHash));
+                            if (window.history && window.history.replaceState) {
+                                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+                            }
+                            if (typeof showToast === 'function') showToast('🔥 Firebase opsætning indlæst fra link!');
+                        }
+                    }
+                }
+            } catch (hashErr) {
+                console.warn('Kunne ikke læse #fb= opsætning fra URL:', hashErr);
+            }
+
             // 1. Check & Auto-Connect Firebase
             let fbConfig = null;
             try {
                 const storedFb = localStorage.getItem('fittrack_firebase_config');
                 if (storedFb) fbConfig = JSON.parse(storedFb);
             } catch (e) {}
+
+            if (!fbConfig && window.DEFAULT_FIREBASE_CONFIG_RAW && window.parseFirebaseConfigInput) {
+                fbConfig = window.parseFirebaseConfigInput(window.DEFAULT_FIREBASE_CONFIG_RAW);
+                if (fbConfig) {
+                    try { localStorage.setItem('fittrack_firebase_config', JSON.stringify(fbConfig)); } catch (e) {}
+                }
+            }
 
             if (!fbConfig && window.DEFAULT_FIREBASE_CONFIG) {
                 fbConfig = window.DEFAULT_FIREBASE_CONFIG;
@@ -1897,6 +2118,8 @@
                 const fbInput = document.getElementById('firebaseConfigInput');
                 if (fbInput) fbInput.value = JSON.stringify(fbConfig, null, 2);
                 await window.initFirebase(fbConfig, false);
+            } else {
+                window.updateAuthUI(null);
             }
 
             // 2. Support query param ?sheet=... for instant sync on mobile
