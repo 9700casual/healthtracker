@@ -182,42 +182,54 @@
             }
         };
 
-        // Generate #fb= setup link for another browser / mobile device on Vercel
+        // Generate ?fb= setup link for another browser / mobile device (GitHub Pages / Vercel)
         window.copyMobileSetupLink = function() {
             const configStr = localStorage.getItem('fittrack_firebase_config') ||
                 (window.DEFAULT_FIREBASE_CONFIG ? JSON.stringify(window.DEFAULT_FIREBASE_CONFIG) : '');
             if (!configStr) {
-                if (typeof showToast === 'function') showToast('Tilslut Firebase her først, før du kan kopiere linket.', true);
+                if (typeof showToast === 'function') showToast('Tilslut Firebase her først, før du kan oprette linket.', true);
                 return;
             }
             const urlInput = document.getElementById('mobileShareTargetUrl');
-            let targetUrl = (urlInput && urlInput.value.trim()) ? urlInput.value.trim() : window.location.origin + window.location.pathname;
+            const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            let targetUrl = (urlInput && urlInput.value.trim())
+                ? urlInput.value.trim()
+                : (isLocal ? 'https://9700casual.github.io/healthtracker/' : (window.location.origin + window.location.pathname));
             if (!/^https?:\/\//i.test(targetUrl)) {
                 targetUrl = 'https://' + targetUrl;
             }
-            const baseUrl = targetUrl.split('#')[0];
+            const baseUrl = targetUrl.split('#')[0].split('?')[0];
 
             try {
                 const bytes = new TextEncoder().encode(configStr);
                 let binStr = '';
                 for (let i = 0; i < bytes.length; i++) binStr += String.fromCharCode(bytes[i]);
                 const b64 = btoa(binStr).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-                const fullLink = `${baseUrl}#fb=${b64}`;
+                const fullLink = `${baseUrl}?fb=${b64}`;
+
+                const outBox = document.getElementById('generatedMobileLinkBox');
+                const outInput = document.getElementById('generatedMobileLinkInput');
+                if (outBox && outInput) {
+                    outInput.value = fullLink;
+                    outBox.classList.remove('hidden');
+                }
 
                 if (navigator.clipboard && navigator.clipboard.writeText) {
                     navigator.clipboard.writeText(fullLink).then(() => {
-                        if (typeof showToast === 'function') showToast('Mobil opsætnings-link kopieret! Åbn linket på mobilen.');
+                        if (typeof showToast === 'function') showToast('Mobil opsætnings-link kopieret! Send det til din mobil.');
                     }).catch(() => {
-                        window.prompt('Kopier dette link og åbn det på din mobil:', fullLink);
+                        if (outInput) { outInput.focus(); outInput.select(); }
+                        if (typeof showToast === 'function') showToast('Linket vises i feltet nedenfor — kopier og åbn det på din mobil.');
                     });
                 } else {
                     const ta = document.createElement('textarea');
                     ta.value = fullLink;
                     document.body.appendChild(ta);
                     ta.select();
-                    document.execCommand('copy');
+                    try { document.execCommand('copy'); } catch (ex) {}
                     document.body.removeChild(ta);
-                    if (typeof showToast === 'function') showToast('Mobil opsætnings-link kopieret! Åbn linket på mobilen.');
+                    if (outInput) { outInput.focus(); outInput.select(); }
+                    if (typeof showToast === 'function') showToast('Mobil opsætnings-link klar!');
                 }
             } catch (e) {
                 if (typeof showToast === 'function') showToast('Kunne ikke oprette link: ' + e.message, true);
@@ -265,6 +277,7 @@
             const headerUserName = document.getElementById('headerUserName');
             const headerUserAvatar = document.getElementById('headerUserAvatar');
 
+            const setupNeedConfigBox = document.getElementById('setupAuthNeedConfig');
             const setupLoggedOutBox = document.getElementById('setupAuthLoggedOut');
             const setupLoggedInBox = document.getElementById('setupAuthLoggedIn');
             const setupUserName = document.getElementById('setupAuthUserName');
@@ -275,8 +288,16 @@
             const hasDb = !!window.firebaseDb;
 
             if (mobileShareBox) {
-                if (hasDb) mobileShareBox.classList.remove('hidden');
-                else mobileShareBox.classList.add('hidden');
+                if (hasDb) {
+                    mobileShareBox.classList.remove('hidden');
+                    const urlInput = document.getElementById('mobileShareTargetUrl');
+                    const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+                    if (urlInput && !urlInput.value && isLocal) {
+                        urlInput.value = 'https://9700casual.github.io/healthtracker/';
+                    }
+                } else {
+                    mobileShareBox.classList.add('hidden');
+                }
             }
 
             if (user) {
@@ -297,6 +318,7 @@
                     }
                 }
 
+                if (setupNeedConfigBox) setupNeedConfigBox.classList.add('hidden');
                 if (setupLoggedOutBox) setupLoggedOutBox.classList.add('hidden');
                 if (setupLoggedInBox) setupLoggedInBox.classList.remove('hidden');
                 if (setupUserName) setupUserName.textContent = user.displayName || 'Logget ind';
@@ -311,18 +333,21 @@
                 }
             } else {
                 if (headerUserBadge) headerUserBadge.classList.add('hidden');
+                if (setupLoggedInBox) setupLoggedInBox.classList.add('hidden');
+
                 if (hasDb) {
                     if (missingConfigBanner) missingConfigBanner.classList.add('hidden');
                     if (authBanner) authBanner.classList.remove('hidden');
                     if (headerLoginBtn) headerLoginBtn.classList.remove('hidden');
+                    if (setupNeedConfigBox) setupNeedConfigBox.classList.add('hidden');
+                    if (setupLoggedOutBox) setupLoggedOutBox.classList.remove('hidden');
                 } else {
                     if (missingConfigBanner) missingConfigBanner.classList.remove('hidden');
                     if (authBanner) authBanner.classList.add('hidden');
                     if (headerLoginBtn) headerLoginBtn.classList.add('hidden');
+                    if (setupNeedConfigBox) setupNeedConfigBox.classList.remove('hidden');
+                    if (setupLoggedOutBox) setupLoggedOutBox.classList.add('hidden');
                 }
-
-                if (setupLoggedOutBox) setupLoggedOutBox.classList.remove('hidden');
-                if (setupLoggedInBox) setupLoggedInBox.classList.add('hidden');
             }
         };
 
@@ -1462,7 +1487,23 @@
 
                 <!-- Google Auth Account Box -->
                 <div class="mb-6 bg-slate-950/60 border border-white/5 rounded-xl p-4 sm:p-5">
-                    <div id="setupAuthLoggedOut" class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div id="setupAuthNeedConfig" class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex items-center gap-3">
+                            <div class="w-9 h-9 rounded-xl bg-petroleum-500/15 border border-petroleum-500/20 flex items-center justify-center text-petroleum-400 text-sm">
+                                <i class="fa-solid fa-plug-circle-exclamation"></i>
+                            </div>
+                            <div>
+                                <h3 class="text-sm font-medium text-white">Trin 1: Indsæt Firebase Config på denne enhed først</h3>
+                                <p class="text-xs text-slate-400 font-light">Når Firebase Config er gemt nederst på denne fane, dukker Google-login knappen op her.</p>
+                            </div>
+                        </div>
+                        <button type="button" onclick="document.getElementById('firebaseConfigInput').focus(); document.getElementById('firebaseForm').scrollIntoView({ behavior: 'smooth', block: 'center' });" class="px-4 py-2.5 bg-petroleum-500/20 hover:bg-petroleum-500/30 border border-petroleum-400/30 active:scale-95 text-petroleum-200 font-semibold rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shrink-0">
+                            <i class="fa-solid fa-arrow-down text-xs"></i>
+                            <span>Gå til Config-feltet</span>
+                        </button>
+                    </div>
+
+                    <div id="setupAuthLoggedOut" class="hidden flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div class="flex items-center gap-3">
                             <div class="w-9 h-9 rounded-xl bg-copper-500/15 border border-copper-500/20 flex items-center justify-center text-copper-400 text-sm">
                                 <i class="fa-solid fa-user-lock"></i>
@@ -1506,19 +1547,25 @@
                         <span id="setupAuthErrorText" class="leading-relaxed"></span>
                     </div>
 
-                    <!-- Share config to mobile / Vercel -->
-                    <div id="mobileConfigShareBox" class="hidden mt-4 pt-4 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                            <h4 class="text-xs font-medium text-slate-200 flex items-center gap-1.5">
-                                <i class="fa-solid fa-mobile-screen-button text-petroleum-400"></i> Send opsætning til mobil (Vercel / ny enhed)
-                            </h4>
-                            <p class="text-[11px] text-slate-400 font-light mt-0.5">Indtast din Vercel-adresse (fx <code class="text-slate-300">healthtracker.vercel.app</code>) og kopier et 1-kliks link til mobilen.</p>
+                    <!-- Share config to mobile / GitHub Pages -->
+                    <div id="mobileConfigShareBox" class="hidden mt-4 pt-4 border-t border-white/5 space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h4 class="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                                    <i class="fa-solid fa-mobile-screen-button text-petroleum-400"></i> Send opsætning til mobil (GitHub Pages / ny enhed)
+                                </h4>
+                                <p class="text-[11px] text-slate-400 font-light mt-0.5">Klik på <b>Dan &amp; Kopier link</b> og åbn det kopierede link på din mobil i Safari/Chrome.</p>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">
+                                <input type="text" id="mobileShareTargetUrl" placeholder="https://9700casual.github.io/healthtracker/" class="w-48 sm:w-64 bg-slate-900/90 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-petroleum-500">
+                                <button type="button" onclick="window.copyMobileSetupLink()" class="px-3 py-1.5 bg-petroleum-500/20 hover:bg-petroleum-500/30 border border-petroleum-400/30 text-petroleum-200 rounded-lg text-xs font-medium transition-all whitespace-nowrap">
+                                    <i class="fa-regular fa-copy mr-1"></i>Dan &amp; Kopier link
+                                </button>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-2 shrink-0">
-                            <input type="text" id="mobileShareTargetUrl" placeholder="https://din-app.vercel.app" class="w-44 sm:w-52 bg-slate-900/90 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-petroleum-500">
-                            <button type="button" onclick="window.copyMobileSetupLink()" class="px-3 py-1.5 bg-petroleum-500/20 hover:bg-petroleum-500/30 border border-petroleum-400/30 text-petroleum-200 rounded-lg text-xs font-medium transition-all whitespace-nowrap">
-                                <i class="fa-regular fa-copy mr-1"></i>Kopier link
-                            </button>
+                        <div id="generatedMobileLinkBox" class="hidden space-y-1">
+                            <label class="block text-[10px] uppercase tracking-wider text-sage-400 font-medium">Mobil-link (tryk i feltet for at markere/kopiere):</label>
+                            <input type="text" id="generatedMobileLinkInput" readonly onclick="this.select()" class="w-full bg-slate-900 border border-sage-500/30 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-sage-300 select-all focus:outline-none">
                         </div>
                     </div>
                 </div>
@@ -2068,36 +2115,41 @@
             initHealthChart();
             initStrengthChart();
 
-            // 0. Support one-click mobile setup hash (#fb=...) and clean URL bar immediately
+            // 0. Support one-click mobile setup param (?fb=... or #fb=...) and clean URL bar immediately
+            let fbConfigFromUrl = null;
             try {
-                if (window.location.hash && window.location.hash.includes('fb=')) {
-                    const hashParams = new URLSearchParams(window.location.hash.slice(1));
-                    const fbB64 = hashParams.get('fb');
-                    if (fbB64) {
-                        const normB64 = fbB64.replace(/-/g, '+').replace(/_/g, '/');
-                        const binStr = atob(normB64);
-                        const bytes = new Uint8Array(binStr.length);
-                        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-                        const decoded = new TextDecoder().decode(bytes);
-                        const parsedFromHash = window.parseFirebaseConfigInput(decoded);
-                        if (parsedFromHash) {
-                            localStorage.setItem('fittrack_firebase_config', JSON.stringify(parsedFromHash));
-                            if (window.history && window.history.replaceState) {
-                                window.history.replaceState(null, '', window.location.pathname + window.location.search);
-                            }
-                            if (typeof showToast === 'function') showToast('🔥 Firebase opsætning indlæst fra link!');
+                const searchParams = new URLSearchParams(window.location.search || '');
+                const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+                const fbB64Raw = searchParams.get('fb') || hashParams.get('fb');
+                if (fbB64Raw) {
+                    const normB64 = fbB64Raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+                    const binStr = atob(normB64);
+                    const bytes = new Uint8Array(binStr.length);
+                    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+                    const decoded = new TextDecoder().decode(bytes);
+                    const parsedFromUrl = window.parseFirebaseConfigInput(decoded);
+                    if (parsedFromUrl) {
+                        fbConfigFromUrl = parsedFromUrl;
+                        try { localStorage.setItem('fittrack_firebase_config', JSON.stringify(parsedFromUrl)); } catch (e) {}
+                        if (window.history && window.history.replaceState) {
+                            searchParams.delete('fb');
+                            const cleanSearch = searchParams.toString() ? ('?' + searchParams.toString()) : '';
+                            window.history.replaceState(null, '', window.location.pathname + cleanSearch);
                         }
+                        if (typeof showToast === 'function') showToast('🔥 Firebase opsætning indlæst fra link!');
                     }
                 }
             } catch (hashErr) {
-                console.warn('Kunne ikke læse #fb= opsætning fra URL:', hashErr);
+                console.warn('Kunne ikke læse fb= opsætning fra URL:', hashErr);
             }
 
             // 1. Check & Auto-Connect Firebase
-            let fbConfig = null;
+            let fbConfig = fbConfigFromUrl;
             try {
-                const storedFb = localStorage.getItem('fittrack_firebase_config');
-                if (storedFb) fbConfig = JSON.parse(storedFb);
+                if (!fbConfig) {
+                    const storedFb = localStorage.getItem('fittrack_firebase_config');
+                    if (storedFb) fbConfig = JSON.parse(storedFb);
+                }
             } catch (e) {}
 
             if (!fbConfig && window.DEFAULT_FIREBASE_CONFIG_RAW && window.parseFirebaseConfigInput) {
